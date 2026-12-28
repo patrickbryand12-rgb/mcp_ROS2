@@ -1,0 +1,354 @@
+﻿CODE REVIEW - FLAWS DETECTED IN MCA "Motion Interface.cpp" (version 1.9)
+=========================================================================
+Reviewed file : Programming codes\Motion Interface - 1.9\Motion Interface.cpp
+                (last modified 10.08.2022, 778 lines)
+Working copy  : MCA_MotionInterface_v1.9_copy.cpp (this folder, unchanged copy,
+                line numbers below refer to it)
+Method        : read through the whole file. NOT compiled, NOT run.
+Overall view  : good prototype for the thesis (about 7/10), not yet safe enough
+                to leave unattended on a physical platform (about 4/10).
+
+Priority: HIGH = can cause wrong or unsafe platform behaviour
+          MED  = wrong results / misleading data, no direct danger
+          LOW  = maintenance, readability
+
+
+HIGH
+----
+1. Config file silently falls back to defaults (lines 404, 406, 498-500)
+   - The program opens "ConfigurationMotionInterfaceSoftware2.txt". The final
+     config in the project is named "...Software1.txt". If the name does not
+     match, is_open() fails, nothing is reported and the program runs on the
+     built-in default constants.
+   - Nothing checks that 39 numbers were read. C[39] (line 403) is not
+     initialised, so a short file feeds garbage into the parameters.
+   Fix: stop with a clear error if the file is missing or has fewer than 39
+        values; initialise C[]; print the values that were loaded.
+
+2. Config parser can throw an exception (line 418)
+   - line.at(i - 1) and line.at(i - 2) are read when a digit is found. A digit
+     at position 0 or 1 of a line makes at() throw std::out_of_range and the
+     program terminates.
+   - It also takes only the first number on each line, so a parameter name
+     containing a digit (for example "Kp_Roll2") is misread, and numbers like
+     1e-3 are not understood.
+   Fix: replace the hand-written parser with "name = value" parsing
+        (std::stod / stream extraction).
+
+3. Time step T = 0.02 is hard-coded (line 100)
+   - The thesis states a 100 Hz data rate (T = 0.01). The offline test harness
+     (MCA220621.cpp) uses 0.01. If SCANeR really sends at 100 Hz, all filter
+     cut-off frequencies, the yaw rate/angle conversion and the integrator run
+     with the wrong time base (factor 2).
+   Fix: confirm the real SCANeR export rate; make T a config value.
+
+4. No output safety limit and no NaN guard (lines 750-759)
+   - Roll/Pitch/Yaw are copied to the shared memory without a final clamp or a
+     check for NaN/inf. The bounds only exist inside the optimisation.
+   Fix: clamp each output to the platform limits and replace NaN/inf by the
+        previous valid value before the memcpy.
+
+5. Behaviour when SCANeR stops or the program ends (lines 614-626, 759-769)
+   - The loop only refreshes the inputs when status == 5, but it keeps running
+     the optimisation and writing outputs on the old inputs otherwise.
+   - On exit nothing is written back, so the last pose stays in the shared
+     memory and the plugin keeps reading it.
+   Fix: when not running, return smoothly to 0; write zeros before closing.
+
+
+MED
+---
+6. Roll and pitch log files are swapped (lines 109-111, 295-299, 724-725)
+   - rollPitchFile is opened as "RecordRoll.txt" but is written by the PITCH
+     call (rollInProgress = false). PitchFile is opened as "RecordPitch.txt"
+     but is written by the ROLL call (rollInProgress = true).
+   - Result: roll data ends up in RecordPitch.txt and pitch data in
+     RecordRoll.txt. Any MATLAB plot that trusts the file names is mislabeled.
+     (The offline harness MCA220621.cpp has the names correct.)
+   Fix: swap the file names, or rename the variables.
+
+7. Reference angle is one sample old (lines 664-675)
+   - AngleReX_Integrator / AngleReY_Integrator are read from Integrator_*_Out
+     at lines 666 and 669, BEFORE the new angle is stored at lines 673-674.
+     With usingAngularPositionInput = 1 (the final system) the reference
+     angle lags by one cycle (20 ms at T = 0.02).
+   - The offline harness reads the value after the update, so the two versions
+     behave differently.
+   Fix: update Integrator_*_Out first, then copy it.
+
+8. Inconsistent integrator reset between versions (lines 191, 195)
+   - This version uses angularVelocityBound * T / 20; the "lowpassfilter"
+     folder uses T. Results from different folders are not directly comparable.
+   Fix: choose one version and keep it as the reference.
+
+9. Misleading parameter names in the final mode (lines 671-672)
+   - In angle-input mode the "AngularVelocityGain" values are applied to
+     ANGLES (roll velocity gain 1.2, pitch velocity gain 0.8 in the final
+     tuning). The names suggest otherwise.
+   Fix: document it, or add separate angle-gain parameters.
+
+
+LOW
+---
+10. File logging inside the real-time loop (lines 184-206, 233-240, 246-277,
+    296-367, 554-558, 684-685, 756-758)
+    - About ten files are written every cycle; many lines use std::endl, which
+      flushes to disk each time. This can cause timing jitter and the files
+      grow without limit (the old records reach several MB).
+    Fix: buffer the logs, write every N cycles, or switch logging on only for
+         tests.
+
+11. Shared memory is written without synchronisation (line 759)
+    - Three doubles are copied with memcpy. The plugin can in principle read a
+      half-updated block. The effect is small, but it is not atomic.
+    - The code assumes OutputVariablesStruct holds exactly Roll, Pitch, Yaw
+      (3 doubles) in this order. This is not checked.
+    - The plugin reads 48 bytes while only 24 are written; the rest is zero.
+
+12. No error handling for the SCANeR API (line 593)
+    - Process_Init() and Com_declareInputData() results are not checked.
+
+13. Style and maintainability
+    - Many global variables; global "i" and "T" are used inside helper
+      functions, and a global "i" is shadowed in the parser (line 415).
+    - Unused variables (B[8], cdg*, rollGain, pitchGain, Outputs, szMsg,
+      recordCase3 content) and large blocks of commented-out code.
+    - A console print for every digit parsed (line 420).
+    - Types: "boolean", "double usingOutputSmoothingFunction" used as a flag,
+      pi = 3.1415926.
+    - Five copies of the source (Motion Interface, -1.7, -1.9,
+      -1.9 lowpassfilter, test harness) and no version control.
+
+
+SUGGESTED FIX ORDER
+-------------------
+ 1. Items 1 and 2 (config check, file name, parser)
+ 2. Item 3 (confirm T)
+ 3. Items 4 and 5 (output clamp, safe stop)
+ 4. Items 6 and 7 (log file names, one-sample lag)
+ 5. Item 10 (logging) and the rest
+
+OPEN QUESTIONS (not decided by the code review)
+ - What is the real SCANeR export rate (50 Hz or 100 Hz)?
+ - Which config file name is the one used on the experiment PC?
+ - Are the SCANeR angles in degrees or radians? (Not checked here; the
+   parameter values assume one of them.)
+
+FOUND WHILE BUILDING AND TESTING THE MODULAR VERSION (added later)
+-------------------------------------------------------------------
+14. [LOW] Filter output is taken from the second solver stage
+    The Simulink-generated Filters.cpp computes the output first, but the ODE3 solver then calls
+    Filters_step() again for its minor stages and overwrites the output. The value the caller sees
+    belongs to the state of solver stage 2, not to the state at the start of the cycle. Probably not
+    intended; it is kept in the modular version so results match, and documented in filter.h.
+
+15. [LOW] Numbers in the config are converted slightly wrongly
+    The parser builds numbers as  number + pow(0.1, k) * digit.  Many decimal values come out one
+    bit off (0.7 becomes 0.7000000000000001). Effect on the output about 1e-13: irrelevant for the
+    platform, but results cannot be reproduced exactly with a correct parser.
+    (Modular version: exact by default, --legacy-numbers reproduces 1.9.)
+
+16. [MED] Record file time base disagrees with the test harness
+    RecordFromExperimentwithPitchandRollAngle.txt has samples every 0.05 s (20 Hz) in its first
+    column, but the offline harness (MCA220621.cpp, line 682) runs it with TimePeriod = 0.01.
+    Filter and integrator time constants are therefore wrong by a factor 5 in those test runs.
+    With item 3 (T = 0.02 live vs 100 Hz in the thesis) the time base is unclear in three places.
+
+17. [MED] The config in the 1.9 folder is not the final tuning
+    "Motion Interface - 1.9\ConfigurationMotionInterfaceSoftware1.txt" (roll acceleration gain 2.2,
+    Kp_Pitch 0.1, ...) differs from "3 solutions Motioninterface\...\final optimization\
+    ConfigurationMotionInterfaceSoftware1.txt" (1.2, 1.0, ...), which matches the thesis. Running 1.9
+    with its own folder's config does not reproduce the final system.
+
+18. [LOW] Original cannot be built from the project folder alone
+    It needs MATLAB R2019a headers and the SCANeR Studio 1.9 API (paths in the .vcxproj point to
+    C:\OKTAL and E:\Program Files\Polyspace). The Readme names SCANeR 1.7 while the project uses 1.9.
+
+19. [INFO] Branches that look unreachable under the final configuration
+    In 26 test scenarios (amplitudes up to 200x) KKT case 2 never occurred for roll/pitch, and the
+    adaptive roll/pitch filter and adaptive yaw filter never triggered with the boundary smoothing
+    switched on (counted per branch in the test harness). With smoothing on, the angle stays inside
+    the bound, so the angle clamp and the soft-bound reaction have nothing to do. Worth confirming
+    with real data. With smoothing off and low soft bounds, the adaptive roll/pitch/yaw branches
+    did fire (about 2000-3000 of 3001 cycles) and the modular code matched the original there too;
+    roll/pitch KKT case 2 stayed unreached in every scenario, so that branch is covered only by
+    the unit tests of the helper functions, not by the end-to-end comparison.
+
+
+FIXES APPLIED  (folder mca_modular_fixed\ , added 26.12.2026)
+=============================================================
+Every change in the code carries a comment "FIX-n" (n = flaw number), so it can be found with a
+text search. Line numbers below are those of the files in mca_modular_fixed\ at the time of
+writing. The original 1.9 file and the first modular version (mca_modular\) were NOT changed.
+Test log of the last run: mca_modular_fixed\tests\last_test_run.log
+
+Result of the test run (tests\run_tests.bat on this PC):
+  * unit tests: all passed (85 CHECK statements, several inside loops; the tests for the fixes are in
+    tests\test_unit.cpp lines 149-375)
+  * 26 scenarios x 3001 cycles with the 1.9 behaviour switched on (reference angle one cycle old):
+    bit-identical to the original 1.9 algorithm, i.e. the safety additions change nothing in normal
+    operation
+  * 16 scenarios x 3001 cycles with fix 7 on (the new default): bit-identical to the original 1.9
+    source patched for fix 7 (tests\legacy\make_legacy_reference.ps1 -Fix7, which moves the two
+    "AngleRe?_Integrator =" lines to the place where the original has them commented out)
+  * filter test unchanged: bit-identical to the generated Filters.cpp
+
+Legend:  FIXED = code changed and tested
+         ALREADY = was already solved by the first modular version, only checked / extended
+         PARTLY  = improved, the rest needs a decision or hardware that is not available
+         KEPT    = deliberately not changed (reason given)
+         OPEN    = not fixable here
+
+ 1. FIXED (already in mca_modular, extended)  Config falls back to defaults silently
+    - src\config.cpp:212-222 load_legacy_config(): missing file -> error, exit code 3
+      (apps\motion_interface.cpp:176-181). Exactly 39 numeric lines required (config.cpp:136-141),
+      values range-checked (config.cpp:192-208). The values are kept in a std::vector, so nothing is
+      uninitialised.
+    - NEW: apps\motion_interface.cpp:186-189 always prints the file name and every loaded constant
+      (print_params, lines 134-162), so a wrong tuning cannot go unnoticed.
+    - Test: tests\test_unit.cpp:81-91 (missing file, too short, too long, l_roll_k = 0).
+    - Still true: the file NAME is chosen by the caller (--config). The thesis experiment PC's real
+      file name remains an open question (see OPEN QUESTIONS).
+
+ 2. ALREADY  Parser can throw / misreads digits in names, 1e-3
+    - src\config.cpp:60-93 first_number(): the search starts after the '=', every index is checked
+      (i >= start+1, i >= start+2), no at(); a digit in the NAME is ignored; in exact mode
+      (default) strtod is used (config.cpp:89-92) so 1e-1 is read as 0.1.
+    - Test: tests\test_unit.cpp:324-341 (name "rollAccelerationGain2 = 1e-1" loads as 0.1 with a
+      warning; "1" and "7=" lines do not throw).
+    - Not done: the position-based matching of the 39 lines is kept (old config files must load).
+
+ 3. PARTLY  Time step T = 0.02 hard-coded
+    - T is a run-time option (--dt) since the first modular version. NEW: --dt, --steps,
+      --sine-freq and --stale-limit are parsed strictly (apps\motion_interface.cpp:70-82, 107-126):
+      "--dt abc" or "--dt 0" is an error (exit 2) instead of T = 0 (atof).
+    - NEW: Mca refuses T <= 0 or NaN (src\mca.cpp:23-24, include\mca\params.h:90-91).
+    - NEW: the program prints T at start (apps\motion_interface.cpp:254) and warns if a record file has another sample
+      period (item 16).
+    - Test: test_unit.cpp:156-169; command line checked by hand (exit codes 2, 2, 2, 3).
+    - OPEN: the REAL SCANeR export rate (50 or 100 Hz) can only be read from SCANeR; the default stays
+      0.02 as in 1.9.
+
+ 4. FIXED  No output safety limit and no NaN guard
+    - src\mca.cpp:212-220 (Mca::step): a sample with NaN/inf in any of the 7 values is treated as
+      "no new data" (counted in Stats::bad_inputs). This is where NaN can really enter: it would
+      stay in the filter states for ever.
+    - src\optimizer.cpp:110-121 guard_output(), called through Mca::guard_outputs() (src\mca.cpp:182-188,
+      call at line 148) before the result is stored: non-finite -> last good value (and the history k, k-1 is repaired);
+      |value| > angle bound -> clamped. Switch: Params::output_guard (params.h:63-65), --no-guard.
+    - Found while testing: a NaN produced INSIDE the optimiser never reaches the output, KKT case 3
+      falls back to a rate-limited step from the old angle. And with the final tuning the optimiser
+      already stays at or below the bound (test run: 4000 cycles of extreme input, worst values
+      10 / 10 / 75 with and without the guard, guard clamped 0 values). So the clamp is a safety net
+      that never triggered in any test; the input check is the part that matters.
+    - Tests: test_unit.cpp:171-253 (4a at 171: input NaN gives the same result as "no data"; 4b at 193:
+      bounds; 4c at 231: guard function directly).
+
+ 5. FIXED  Behaviour when the simulator stops / the program ends
+    - src\mca.cpp:212-228 (Mca::step) counts cycles without valid input; after
+      Params::stale_limit_cycles (default 50 = 1 s, params.h:66-69; --stale-limit; 0 = off) the output is
+      driven back to 0 by Mca::safe_step() (mca.cpp:190-210), rate limited by the velocity bounds (same
+      limit as the optimiser). The algorithm state is kept consistent, so it continues smoothly when
+      data returns.
+    - apps\motion_interface.cpp:240-247: with the shared-memory output "return to zero on exit" is now
+      the DEFAULT (--no-zero-on-exit to switch off). Lines 270-283: the exit does not jump to 0 but
+      uses the same rate-limited steps (safe_step()), then writes an exact 0,0,0. Ctrl+C / SIGTERM /
+      SIGBREAK stop the loop and go through the same path (lines 83-86, 245-249, 262).
+    - Tests: test_unit.cpp:255-301 (stays 0 up to the limit, then monotone and rate limited to exactly
+      0, restarts without a jump, 0 = off); command line run with --zero-on-exit checked by hand.
+    - NOT tested: Ctrl+C in a real-time run and the shared-memory ramp with the SimTools plugin
+      (no plugin available). The signal code is standard but unproven here.
+
+ 6. NOT APPLICABLE in the modular code  Roll / pitch log files swapped
+    - The modular version has no per-axis log files. The CSV sink has fixed columns roll, pitch,
+      yaw (src\io\sinks.cpp:17-30, include\mca\io.h). Test: test_unit.cpp:343-358. The swapped file
+      names exist only in the original source (lines 109-111, 295-299, 724-725), which stays
+      unchanged as the reference.
+
+ 7. FIXED  Reference angle is one sample old
+    - include\mca\params.h:56-60: Params::one_sample_angle_lag now defaults to false;
+      src\mca.cpp:92-95 copies the reference angle AFTER it was updated (the 1.9 order stays at
+      mca.cpp:71 and 74). params.h:75-80
+      as_version_1_9() restores the old behaviour; command line --version-1.9.
+    - Test: test_unit.cpp:303-317 (first cycle: output = gain x angle at once, 1.9 gives 0) and 16
+      end-to-end comparisons with the patched original (see above). The effect is visible in the
+      KKT case counts, for example scale 10: roll 3000/0/1 (1.9) -> 2999/0/2 (fixed).
+    - NOTE: this changes the output compared with 1.9 (about one sample earlier). The thesis
+      parameters were tuned with the lagged version, so the tuning should be checked with the fix.
+
+ 8. KEPT (decision) + made explicit  Integrator reset T/20 versus T
+    - Reference = value of "Motion Interface - 1.9" (divisor 20), now a named parameter
+      Params::integrator_reset_divisor (params.h:70-72, used in src\mca.cpp:42 and 44).
+      The other folder's behaviour is available with divisor 1. Only matters in integrator mode;
+      the final system uses angle input. Default checked in test_unit.cpp:319-322, behaviour in
+      the integrator-mode equivalence runs.
+
+ 9. FIXED (documentation / display)  Misleading names in angle mode
+    - include\mca\params.h:13-18 comment; apps\motion_interface.cpp:136-140 prints
+      "roll_angle_gain(=config rollAngularVelocityGain)" in angle mode. The config file names are
+      not changed (old files must load). No separate parameters were added.
+
+10. FIXED (small)  File logging inside the real-time loop
+    - The modular version has no logging in the loop. The optional CSV sink used no std::endl, and
+      now flushes every 50 rows and on close (src\io\sinks.cpp:25-27). Test:
+      test_unit.cpp:343-358 (120 rows complete after the sink is destroyed).
+
+11. PARTLY  Shared memory: no synchronisation, layout not checked
+    - src\io\sinks.cpp:63-68: the three doubles are built explicitly in the order roll, pitch, yaw
+      and a static_assert checks they fit the 500-byte block.
+    - OPEN: a reader can still see a half-updated block (3 separate 8-byte values cannot be written
+      atomically). Needs a change in the SimTools plugin (sequence number / lock) - not possible
+      here, and the effect is physically negligible.
+
+12. PARTLY  No error handling for the SCANeR API
+    - src\io\scaner_source.cpp:29-34, 58-59 and 66-71: a channel that cannot be declared (null pointer) now
+      gives an error message (exit code 4) instead of a crash at the first sample.
+    - NOT done: the return value of Process_Init (type not known without the SCANeR headers).
+    - UNTESTED: the file only compiles with the SCANeR 1.9 API, which is not installed.
+
+13. ALREADY  Style / maintainability
+    - Globals, unused variables, per-digit console output and commented-out blocks do not exist in the
+      modular code; types are bool and double (params.h). The five source copies are replaced by one
+      tree with a test suite. No version control yet (no git repository in the project).
+
+14. KEPT  Filter output taken from solver stage 2
+    - Not changed on purpose: the tuning of the thesis was found with this behaviour, and the
+      modular filter is verified bit-identical against it. Documented in include\mca\filter.h.
+
+15. ALREADY  Config numbers converted slightly wrongly
+    - Exact conversion is the default; --legacy-numbers reproduces 1.9 (src\config.cpp:71-92).
+      Test: test_unit.cpp:111-118 and the "exact numbers" run (max difference 2.6e-13).
+
+16. FIXED  Record file time base disagrees with the harness
+    - include\mca\io.h:22-24 sample_period(); src\io\sources.cpp:40-50 and 72 reads the first two time
+      stamps of the record file; apps\motion_interface.cpp:209-218 warns if they differ from T by
+      more than 1 %. Checked by hand with RecordFromExperimentwithPitchandRollAngle.txt: with the
+      default T = 0.02 the program warns ("0.05 s between samples ... Use --dt 0.05"), with
+      --dt 0.05 it is silent. Test: test_unit.cpp:360-375.
+    - The offline harness MCA220621.cpp (TimePeriod = 0.01) is not part of the modular code and was
+      not changed.
+
+17. PARTLY  Config in the 1.9 folder is not the final tuning
+    - config\ holds both files with names that say where they come from; the start-up print (item 1)
+      shows the values in use, so the older tuning is visible at once. The program does not decide
+      which tuning is "right".
+
+18. ALREADY  Original cannot be built from the project folder alone
+    - build.bat builds the modular program with the Visual Studio Build Tools only; the tests need
+      MATLAB headers only for the comparison with the original.
+
+19. INFO  Branches never reached - status after this round
+    - Still true: roll/pitch KKT case 2 is never reached end to end (it is covered by the unit tests of
+      the helper functions only). New information from fix 4: the output guard clamp never triggered
+      either, because the optimiser already keeps the bound.
+
+NOT FIXED / NEEDS A DECISION
+ - Real SCANeR rate and units (OPEN QUESTIONS above).
+ - Item 11 (atomic shared memory) needs the plugin; items 12 and the SCANeR source need the SDK.
+ - Item 7 changes results against 1.9: re-check the tuning.
+ - The thesis tuning has not been re-optimised; the fixes were not tuned for the platform.
+
+STATUS (updated 26.12.2026): the original files in the project were not modified. The first modular
+version (mca_modular\) reproduces 1.9 bit for bit. The fixed version (mca_modular_fixed\) contains the
+corrections above; with the 1.9 behaviour switched on it still reproduces 1.9 bit for bit, and with
+fix 7 on it reproduces the patched original bit for bit.
