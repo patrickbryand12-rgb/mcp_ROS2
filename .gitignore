@@ -1,0 +1,33 @@
+# colcon / ROS 2 build output
+build/
+install/
+log/
+
+# pixi: the environment is rebuilt from pixi.toml + pixi.lock, never committed
+.pixi/
+
+# C++ build artifacts
+*.exe
+*.obj
+*.o
+*.pdb
+*.ilk
+*.lib
+*.dll
+*.exp
+
+# test output and generated files
+tests/build/
+*.tsv
+*.log
+
+# Python
+__pycache__/
+*.pyc
+
+# editors and OS
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+desktop.ini
