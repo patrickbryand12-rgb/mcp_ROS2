@@ -21,6 +21,7 @@ install(DIRECTORY include/ DESTINATION include)
 install(TARGETS mca_core EXPORT export_mca_core
   ARCHIVE DESTINATION lib LIBRARY DESTINATION lib RUNTIME DESTINATION bin)
 install(TARGETS motion_interface DESTINATION lib/${PROJECT_NAME})
+install(DIRECTORY config DESTINATION share/${PROJECT_NAME})
 
 ament_export_targets(export_mca_core HAS_LIBRARY_TARGET)
 ament_export_include_directories(include)

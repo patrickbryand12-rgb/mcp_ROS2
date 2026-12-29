@@ -1,0 +1,15 @@
+# Parameters of the mca_node. Everything that depends on the computer or on the simulator is here,
+# so the node can be adapted without rebuilding.
+mca_node:
+  ros__parameters:
+    # 39-line MCA configuration file. The launch file fills this in with the file installed by
+    # mca_core (final tuning of the thesis); set a path here to use another tuning.
+    config_file: ""
+    legacy_numbers: false      # true = convert the numbers like Motion Interface 1.9 did
+
+    time_step: 0.02            # T in seconds. The input should arrive with this spacing.
+    step_tolerance: 0.1        # warn when the input spacing differs by more than 10 %
+    stale_warn_cycles: 50      # log a warning after this many cycles without new input
+
+    input_topic: /mca/input            # mca_msgs/MotionInput
+    output_topic: /mca/platform_cmd    # geometry_msgs/Vector3 (x roll, y pitch, z yaw)
