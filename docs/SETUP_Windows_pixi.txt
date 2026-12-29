@@ -57,7 +57,29 @@ Without input the output is 0 and the node warns after 50 cycles. With input the
 change. Stop with Ctrl+C.
 
 
-6. CARLA SIDE (to do on this PC before the adapter can be written)
+6. OUTPUT TO SIMTOOLS (shared memory)
+-------------------------------------
+Needs mca_node running (step 4). In a second pixi shell (.\install\setup.ps1 sourced):
+    ros2 run mca_ros mca_shm_bridge
+
+The bridge subscribes to /mca/platform_cmd and writes roll, pitch, yaw (3 doubles) into the
+Windows shared memory "SRSMotionInterface" (500 bytes), the same block as Motion Interface 1.9.
+Optional: --ros-args -p input_topic:=/other_topic
+
+- SimTools runs OUTSIDE pixi: the block belongs to Windows, any program of the same login
+  session can read it. Only the bridge needs the pixi shell.
+- The block exists only while the bridge (or a reader) has it open: keep the bridge running
+  while SimTools is in use. On Ctrl+C the bridge writes zeros before it exits.
+- SimTools only lists the plugin with a license.
+- Check without SimTools (plain Python, no ROS), while bridge and node run:
+      python -c "import mmap,struct; m=mmap.mmap(-1,500,tagname='SRSMotionInterface'); print(struct.unpack('3d',m.read(24)))"
+  Prints (roll, pitch, yaw). Note: this call CREATES the block if it does not exist yet,
+  so (0.0, 0.0, 0.0) alone does not prove the bridge is running; check its log line
+  "writing shared memory SRSMotionInterface".
+- Units of the three values are not verified against the plugin.
+
+
+7. CARLA SIDE (to do on this PC before the adapter can be written)
 ------------------------------------------------------------------
 With CARLA running and connected to ROS:
     ros2 topic list
@@ -71,12 +93,14 @@ publishing rate, whether /clock exists. If no CARLA topic is listed: check ROS_D
 (same in CARLA and the shell), the RMW implementation, and the Windows firewall.
 
 
-7. NOT YET DONE / THINGS TO KNOW
+8. NOT YET DONE / THINGS TO KNOW
 --------------------------------
 - No adapter yet: nothing converts the CARLA IMU to mca_msgs/MotionInput. It is written
-  after step 6, once the real topics are known (gravity and units are handled there).
+  after step 7, once the real topics are known (gravity and units are handled there).
 - Input rate must equal time_step (one sample per cycle). Best: CARLA in synchronous mode
   with fixed_delta_seconds = time_step and the node started with use_sim_time:=true.
 - This branch (mca_modular) behaves like Motion Interface 1.9: if the input stops the node
   keeps running on the last values and only logs a warning. The safe stop is in the fixed
   version (planned branch mca_modular_fixed).
+- The bridge has no timeout either: if mca_node stops while the bridge runs, the shared
+  memory keeps the last command.
