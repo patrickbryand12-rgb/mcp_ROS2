@@ -1,0 +1,82 @@
+MCP_ROS2 - SETUP ON THE UNIVERSITY PC (Windows, pixi)
+=====================================================
+
+Assumed already present: pixi environment with ROS 2 Humble (rclcpp, colcon, cmake),
+Visual Studio Build Tools (C++), git. All commands are PowerShell, run inside the
+pixi shell (command: pixi shell, in the folder of the pixi.toml).
+
+
+1. GET THE CODE
+---------------
+    git clone -b mca_modular https://github.com/patrickbryand12-rgb/mcp_ROS2.git
+    cd mcp_ROS2
+
+(The branch mca_modular holds the code; main has only the README and the docs.)
+
+
+2. BUILD (once, and again after every code change)
+--------------------------------------------------
+    colcon build
+    .\install\setup.ps1
+
+Run setup.ps1 in every new terminal. A red "local_setup.ps1 not found" line is harmless.
+Expected: "Summary: 3 packages finished" (mca_core, mca_msgs, mca_ros).
+
+
+3. CHECK THE BUILD (no CARLA needed)
+------------------------------------
+    ros2 pkg list | Select-String mca
+    ros2 interface show mca_msgs/msg/MotionInput
+    ros2 run mca_core motion_interface --config install\mca_core\share\mca_core\config\mca_config_final_optimization.txt --input sine --steps 500 --out csv:out.tsv
+
+Expected: the three packages are listed, the message is shown, the last command ends with
+"done: 500 steps".
+
+
+4. START THE NODE
+-----------------
+    ros2 launch mca_ros mca.launch.py
+
+Launch arguments (defaults in brackets):
+    config_file   path of the 39-line MCA config   [share\mca_core\config\mca_config_final_optimization.txt]
+    time_step     cycle time T in seconds          [0.02]
+    use_sim_time  follow /clock instead of the PC clock   [false]
+Example:  ros2 launch mca_ros mca.launch.py time_step:=0.02 use_sim_time:=true
+
+Topics:
+    /mca/input         mca_msgs/MotionInput   in   (best effort, newest sample only)
+    /mca/platform_cmd  geometry_msgs/Vector3  out  (x = roll, y = pitch, z = yaw)
+
+
+5. TEST THE NODE WITH A FAKE INPUT (second terminal: pixi shell, then .\install\setup.ps1)
+------------------------------------------------------------------------------------------
+    ros2 topic echo /mca/platform_cmd
+    ros2 topic pub -r 50 /mca/input mca_msgs/msg/MotionInput '{accel_x_pitch: 1.0}'
+
+Without input the output is 0 and the node warns after 50 cycles. With input the values
+change. Stop with Ctrl+C.
+
+
+6. CARLA SIDE (to do on this PC before the adapter can be written)
+------------------------------------------------------------------
+With CARLA running and connected to ROS:
+    ros2 topic list
+    ros2 topic info -v /carla/hero/imu
+    ros2 topic echo --once /carla/hero/imu
+    ros2 topic hz /carla/hero/imu
+    ros2 topic echo --once /clock
+
+Write down: exact IMU topic name, message type, QoS, which fields are filled (orientation?),
+publishing rate, whether /clock exists. If no CARLA topic is listed: check ROS_DOMAIN_ID
+(same in CARLA and the shell), the RMW implementation, and the Windows firewall.
+
+
+7. NOT YET DONE / THINGS TO KNOW
+--------------------------------
+- No adapter yet: nothing converts the CARLA IMU to mca_msgs/MotionInput. It is written
+  after step 6, once the real topics are known (gravity and units are handled there).
+- Input rate must equal time_step (one sample per cycle). Best: CARLA in synchronous mode
+  with fixed_delta_seconds = time_step and the node started with use_sim_time:=true.
+- This branch (mca_modular) behaves like Motion Interface 1.9: if the input stops the node
+  keeps running on the last values and only logs a warning. The safe stop is in the fixed
+  version (planned branch mca_modular_fixed).
